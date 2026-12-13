@@ -108,7 +108,7 @@ class PromoteAdmin(Resource):
 
 @dojos_namespace.route("/create")
 class CreateDojo(Resource):
-    @authed_only
+    @admins_only
     def post(self):
         data = request.get_json(silent=True)
         if not isinstance(data, dict):

@@ -2,7 +2,7 @@ import collections
 
 from flask import Blueprint, render_template
 from ..utils.user import get_current_user
-from ..utils.decorators import authed_only
+from ..utils.decorators import admins_only
 
 from ..models import DojoChallenges, Dojos, DojoAdmins, DojoMembers, db
 from ..utils.dojo import generate_ssh_keypair
@@ -90,7 +90,7 @@ def listing(template="dojos.html"):
 
 
 @dojos.route("/dojos/create")
-@authed_only
+@admins_only
 def dojo_create():
     public_key, private_key = generate_ssh_keypair()
     return render_template(
