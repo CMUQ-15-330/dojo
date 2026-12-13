@@ -30,7 +30,7 @@ location ~ ^/workspace/(?P<container_id>[^/:]+)/(?P<sig>[^/]+)/(?P<port>\d+)(?:/
     proxy_intercept_errors on;
     error_page 502 = @workspace_not_found;
 
-    proxy_pass http://$container_id:$port/$path$is_args$args;
+    proxy_pass http://$workspace_upstream/$path$is_args$args;
 }
 
 location ~ ^/workspace/(?P<container_id>[^/]+):(?P<target_host>[^/]+)/(?P<sig>[^/]+)/(?P<port>\d+)(?:/(?P<path>.*))?$ {

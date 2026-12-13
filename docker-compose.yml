@@ -320,6 +320,21 @@ services:
           - nginx
         ipv4_address: 10.0.0.3
 
+  termlog:
+    container_name: termlog
+    hostname: termlog
+    profiles:
+      - main
+    restart: always
+    build: ./termlog
+    environment:
+      - TERMLOG_ALLOWED_PEERS=10.0.0.3
+    volumes:
+      - /data/termlogs:/data/termlogs
+    networks:
+      workspace_net:
+        ipv4_address: 10.0.0.250
+
   nginx-workspace:
     container_name: nginx-workspace
     hostname: nginx-workspace
