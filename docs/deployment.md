@@ -207,6 +207,33 @@ docker exec dojo dojo help                  # everything else
 
 The database is also dumped to `data/backups/` every hour by a timer inside the container.
 
+### Reviewing terminal recordings
+
+Every Terminal session is recorded by the termlog service, outside the student's container (see [architecture](architecture.md#http)).
+Each session is an [asciinema v2](https://docs.asciinema.org/manual/asciicast/v2/) file at `/data/termlogs/user_<id>/<start time>_<container>_<port>.cast`.
+It holds the output, every input message with its timing, window resizes, and a header with the user ID, client IP and browser user agent.
+The ttyd auth token is not recorded.
+The files are readable only by root: on the host they are under `data/termlogs/`.
+
+A per-user summary (session count, active time, input volume, the largest single inputs such as pastes, and user agents):
+
+```sh
+docker exec dojo docker exec termlog python3 /opt/termlog/summarize.py
+docker exec dojo docker exec termlog python3 /opt/termlog/summarize.py --user 42 --big-input 100
+docker exec dojo docker exec termlog python3 /opt/termlog/summarize.py --json
+```
+
+To replay a session, list a user's recordings, copy one out and play it with [asciinema](https://asciinema.org):
+
+```sh
+docker exec dojo docker exec termlog ls /data/termlogs/user_42
+docker exec dojo docker exec termlog cat /data/termlogs/user_42/SESSION.cast > session.cast
+asciinema play session.cast
+```
+
+Each `.cast` file is JSON lines, so `grep '"i"'` on one shows exactly what was typed or pasted.
+If the terminal stops connecting for everyone, check `docker exec dojo dojo compose ps termlog`: termlog being down blocks the terminal on purpose.
+
 ## Hosting Your Course's Challenges
 
 Once logged in, add a dojo by visiting `/dojos/create`.

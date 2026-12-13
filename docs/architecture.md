@@ -106,6 +106,12 @@ By default, it is an empty list.
 The `dojo-node` script handles updating it with new nodes.
 Each entry in this list is the node's wireguard public key.
 
+### `user_firewall.allowed`
+
+Hosts that workspaces may reach even without internet access (e.g., without the `INTERNET` award).
+It is read in two places: [dojo-init](https://github.com/pwncollege/dojo/blob/master/dojo/dojo-init) turns each host into an iptables rule on the `WORKSPACE-NET` chain, and the web app pins each host to its address in the workspace's `/etc/hosts`.
+Both read it once at startup, so restart the outer container (`docker compose restart dojo`) after editing it.
+
 ## DOJO database
 
 The DOJO uses mysql.
@@ -172,6 +178,14 @@ Access to the DOJO workspace happens one of two protocols.
 HTTP access is [proxied through the web app](https://github.com/pwncollege/dojo/blob/master/site/dojo/pages/workspace.py#L35).
 Services are [automatically started](https://github.com/pwncollege/dojo/tree/master/workspace/services) in the user's container when the request is received by [the web app](https://github.com/pwncollege/dojo/blob/master/site/dojo/api/v1/workspace.py#L73).
 
+Terminal sessions are recorded.
+nginx sends the terminal's websocket (port 7681, path `ws`) to the [termlog](https://github.com/pwncollege/dojo/tree/master/termlog) relay instead of straight to ttyd in the user's container.
+termlog forwards every frame unchanged and writes the session to `/data/termlogs`, which is never mounted into a workspace, so a user who becomes root in their container still cannot alter it.
+termlog only accepts connections from nginx, and the `WORKSPACE-NET` firewall keeps workspaces from reaching it.
+If termlog is down, the terminal fails to connect instead of running unrecorded.
+Only the main node's nginx routes through termlog; terminals on multi-node workspace nodes (proxied by `nginx-workspace`) are not recorded.
+See [Reviewing terminal recordings](deployment.md#reviewing-terminal-recordings).
+
 ### SSH
 
 SSH is handled by the [sshd container](https://github.com/pwncollege/dojo/tree/master/sshd).
@@ -194,6 +208,7 @@ The most useful logs are:
 - **dojo:** `journalctl -b -u pwn.college.*`
 - **site:** `docker logs site`
 - **nginx:** `docker logs nginx`
+- **termlog:** `docker logs termlog` (one line per terminal session start and end)
 
 All of these except for the first one should be run inside the outer docker.
 If you are outside of the outer docker (e.g., on the host itself), you can do stuff like `docker exec dojo journalctl -b -u dojo-up`.
