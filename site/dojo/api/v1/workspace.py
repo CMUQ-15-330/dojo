@@ -11,6 +11,7 @@ from ...utils.decorators import authed_only
 
 from ...utils import get_current_container, container_password, parse_positive_int, user_node, user_docker_client
 from ...utils.workspace import start_on_demand_service
+from ...utils.dojo import get_current_dojo_challenge
 from ...utils.home_management import WORKSPACE_LOCK_TIMEOUT, HomeManagementError, check_home_rate_limit, backup_home_directory, reset_home_directory
 from ...pages.workspace import forward_workspace, forward_port
 from ...config import WORKSPACE_SECRET
@@ -19,6 +20,19 @@ from ...config import WORKSPACE_SECRET
 workspace_namespace = Namespace(
     "workspace", description="Endpoint to manage workspace iframe urls"
 )
+
+def interface_allowed(user, service, port):
+    challenge = get_current_dojo_challenge(user)
+    if not challenge:
+        return False
+    for interface in challenge.interfaces:
+        if service is not None and interface["name"].lower() != service.lower():
+            continue
+        if port is not None and interface.get("port") != port:
+            continue
+        return True
+    return False
+
 
 @workspace_namespace.route("")
 class view_desktop(Resource):
@@ -59,6 +73,9 @@ class view_desktop(Resource):
 
         elif not service or not port:
             return {"success": False, "active": True, "current_challenge": challenge_info}
+
+        if (service or port) and not is_admin() and not interface_allowed(user, service, port):
+            abort(403)
 
         if not WORKSPACE_SECRET:
             abort(500)
