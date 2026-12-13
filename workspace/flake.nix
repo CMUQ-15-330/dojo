@@ -113,6 +113,33 @@
 
             fullPackages = corePackages ++ additional.packages;
 
+            # Curated alternative to "full" that omits its fragile pinned-hash
+            # network downloads (devdocs, ida-free, binaryninja, burpsuite, ...).
+            pwnPython = pkgs.python3.withPackages (ps: with ps; [
+              pwntools
+              pycryptodome
+              requests
+              ropper
+            ]);
+            pwnPackages = corePackages ++ (with pkgs; [
+              (lib.hiPrio pwnPython)
+              gdb
+              gef
+              strace
+              ltrace
+              gcc
+              gnumake
+              nasm
+              ropgadget
+              radare2
+              file
+              vim
+              tmux
+              ripgrep
+              fd
+              fzf
+            ]);
+
             buildDojoEnv =
               name: paths:
               let
@@ -140,6 +167,7 @@
             core = buildDojoEnv "core" corePackages;
             cli = buildDojoEnv "cli" [ dojo-cli ];
             full = buildDojoEnv "full" fullPackages;
+            pwn = buildDojoEnv "pwn" pwnPackages;
           };
       };
     };
