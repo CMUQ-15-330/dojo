@@ -64,8 +64,10 @@ case "$ACTION" in
             mv /etc/docker/daemon.json.tmp /etc/docker/daemon.json
         fi
 
-        wg-quick down /data/wireguard/wg0.conf || true
-        wg-quick up /data/wireguard/wg0.conf
+        # Run wg-quick via bash: AppArmor profiles attached to /usr/bin/wg-quick (e.g. Ubuntu hosts)
+        # only allow configs under /etc/wireguard and would deny reading /data/wireguard/wg0.conf.
+        bash /usr/bin/wg-quick down /data/wireguard/wg0.conf || true
+        bash /usr/bin/wg-quick up /data/wireguard/wg0.conf
         ;;
 
     # HELP: show: show dojo node information
