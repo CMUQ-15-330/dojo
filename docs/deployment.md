@@ -1,86 +1,249 @@
 # Deployment
 
-While we recommend using the [pwn.college](https://pwn.college) deployment, you can also run the DOJO locally.
+While we recommend using the [pwn.college](https://pwn.college) deployment, you can also run your own DOJO, for example to host the challenges for a course.
+
+## How the Pieces Fit Together
+
+The DOJO runs as **one privileged "outer" container** built from the [`Dockerfile`](../Dockerfile) at the root of this repository (published as `pwncollege/dojo`).
+That container runs systemd, its own Docker daemon, and a `pwn.college` service that runs `docker compose up` on the repository's [`docker-compose.yml`](../docker-compose.yml).
+The inner compose project starts the web app, PostgreSQL, Redis, nginx, sshd, the workspace builder, monitoring, and so on. Student challenge containers are started by that inner Docker daemon too.
+
+```
+host
+└── dojo (privileged outer container: systemd + dockerd)
+    ├── docker compose project from /opt/pwn.college/docker-compose.yml
+    │   ├── nginx (80/443), sshd (22), site, db, cache, ...
+    │   └── workspace-builder, homefs, dojofs, watchdog, ...
+    └── user_<id> challenge containers
+```
+
+> **Important**
+> Do **not** run `docker compose up` with the repository's `docker-compose.yml` directly on your host.
+> It assumes the environment set up inside the outer container: `/data`, `/opt/pwn.college`, shared mounts, iptables rules and generated secrets.
+> On the host, you only run the outer container. You can manage it with `docker run` or with your own small compose file (shown below).
+
+The outer container needs two bind mounts:
+
+| Container path     | What to mount                                                                                                              |
+|--------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `/opt/pwn.college` | A checkout of this repository. The inner compose project builds and runs from it, so the checkout determines the version you run. |
+| `/data`            | An empty directory for all persistent state (database, home directories, dojos, inner Docker images, config). Mount it as a **shared** mount. |
+
+## Host Requirements
+
+- Linux on x86_64 with Docker Engine and the Compose plugin (`curl -fsSL https://get.docker.com | sh` installs both).
+- The `br_netfilter` kernel module loaded, and loaded again on every boot:
+  ```sh
+  sudo modprobe br_netfilter
+  echo br_netfilter | sudo tee /etc/modules-load.d/dojo.conf
+  ```
+- Plenty of disk under the data directory. The inner Docker images, the Nix workspace (`/data/workspace`) and student home directories all live there. Home directories go in a sparse 256 GB btrfs image file (`/data/homes/btrfs.img`) unless `/data/homes` is already btrfs.
+- Optional: `/dev/kvm`. You only need it for challenges marked `privileged: true`, which run in Kata VMs.
+- For a public deployment: a DNS name for the dojo and a second one for workspaces, both pointing at the server, with ports 80 and 443 reachable from the internet so that Let's Encrypt certificates can be issued (see [Production Settings](#production-settings)).
+
+## Setup with Docker Compose
+
+Put the repository checkout and the data directory side by side, and keep your compose file **outside** the checkout.
+Inside the container, `dojo compose` runs `docker compose` in `/opt/pwn.college`. A `compose.yaml` there would take precedence over the inner `docker-compose.yml` and break the dojo.
+
+```
+/srv/dojo/
+├── compose.yaml   # the file below
+├── dojo/          # git clone of this repository
+└── data/          # created on first start
+```
 
 ```sh
-curl -fsSL https://get.docker.com | /bin/sh
+sudo mkdir -p /srv/dojo && cd /srv/dojo
+sudo git clone https://github.com/pwncollege/dojo dojo
+```
 
-DOJO_PATH="./dojo"
-DATA_PATH="./dojo/data"
+`/srv/dojo/compose.yaml`:
 
-git clone https://github.com/pwncollege/dojo "$DOJO_PATH"
-docker build -t pwncollege/dojo "$DOJO_PATH"
+```yaml
+services:
+  dojo:
+    image: pwncollege/dojo:latest
+    # Or build the outer image from your checkout instead (slow: this compiles a kernel for Kata):
+    # build: ./dojo
+    container_name: dojo
+    hostname: dojo
+    privileged: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    ports:
+      - "22:22"
+      - "80:80"
+      - "443:443"
+    environment:
+      DOJO_HOST: dojo.example.edu
+      WORKSPACE_HOST: workspace.dojo.example.edu
+      DOJO_ENV: production
+    volumes:
+      - type: bind
+        source: ./dojo
+        target: /opt/pwn.college
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: true
+          propagation: shared
+```
 
-# this is needed for the dojo's networking
-modprobe br_netfilter
+Then start it and follow the first boot:
+
+```sh
+cd /srv/dojo
+sudo docker compose up -d
+sudo docker exec dojo dojo wait     # follows the logs until the dojo is up (or fails)
+```
+
+The first start takes a long time: it builds every inner image and the Nix-based workspace (`workspace-builder`).
+Later starts reuse what is cached in `data/`.
+
+Notes on this file:
+
+- Keep `container_name: dojo`. The commands in this document, and the habits of everyone who has run a dojo, use `docker exec dojo ...`.
+- Only publish 22, 80 and 443. The inner services also listen on other ports inside the outer container (Grafana on 3000 with anonymous admin access, cAdvisor on 8080, homefs on 4201). Do not use `network_mode: host` or publish those ports.
+- Port 22 conflicts with the host's own sshd. Either move the host's sshd to another port, or publish `"2222:22"` and tell students to use `ssh -p 2222`.
+- To try the dojo on your own machine first, drop the `environment` block. The dojo then serves `localhost.pwn.college` and `workspace.localhost.pwn.college` (both resolve to 127.0.0.1) in development mode. **Never expose development mode to a network**: it runs the Flask debugger with the PIN disabled, which lets anyone run code.
+
+### The equivalent `docker run`
+
+```sh
+DOJO_PATH=/srv/dojo/dojo
+DATA_PATH=/srv/dojo/data
 
 docker run \
     --name dojo \
     --privileged \
+    --restart unless-stopped \
+    -e DOJO_HOST=dojo.example.edu \
+    -e WORKSPACE_HOST=workspace.dojo.example.edu \
+    -e DOJO_ENV=production \
     -v "${DOJO_PATH}:/opt/pwn.college" \
-    -v "${DATA_PATH}:/data" \
+    -v "${DATA_PATH}:/data:shared" \
     -p 22:22 -p 80:80 -p 443:443 \
     -d \
     pwncollege/dojo
 ```
-
-This will run the initial setup, including building the challenge docker image.
 
 > **Warning**
 > **(MacOS)**
 >
 > It's important to note that while the dojo is capable of operating on MacOS (either x86 or ARM), MacOS has inherent limitations when it comes to nested Linux mounts within a MacOS bind mount.
 > This limitation specifically affects `data/docker`, which necessitates the use of OverlayFS mounts, preventing nested docker orchestration from functioning properly.
-> In order to circumvent this issue, you must ensure that`data/docker` is not backed by a MacOS bind mount.
+> In order to circumvent this issue, you must ensure that `data/docker` is not backed by a MacOS bind mount.
 > This can be accomplished by replacing the bind mount with a docker volume for `data/docker`, which will use a native Linux mount:
 > ```sh
 > -v "dojo-data-docker:/data/docker"
 > ```
 
-By default, the dojo will initialize itself to listen on and serve from `localhost.pwn.college` and `workspace.localhost.pwn.college` (which resolve to 127.0.0.1).
-This is fine for development, but to serve your dojo to the world, you will need to update this (see Production Deployment).
+## First Login
 
-It will take some time to initialize everything and build the challenge docker image.
-You can check on your container (and the progress of the initial build) with:
+Browse to `https://$DOJO_HOST` (or `http://localhost.pwn.college` in development) and log in with username `admin` and password `admin`.
+
+**Change this password right away**, from the settings page. If you are locked out, use `dojo flask`:
 
 ```sh
-docker exec dojo dojo logs
+docker exec -it dojo dojo flask
+>>> u = Users.query.filter_by(name="admin").first()
+>>> u.password = "a long random password"
+>>> db.session.commit()
 ```
 
-Once things are set up, you should be able to access the dojo and login with username `admin` and password `admin`.
-You can change these admin credentials on the settings page or with `dojo flask`.
+## Production Settings
 
-## Production Deployment
+Configuration is read once, when the outer container starts, by [`dojo/dojo-init`](../dojo/dojo-init).
+For each setting, the first value found wins:
 
-Customizing the setup process is done through `-e KEY=VALUE` arguments to the `docker run` command, or by modifying the `$DATA_PATH/config.env` file.
-You can stop the already running dojo instance with `docker stop dojo`, and then re-run the `docker run` command with the appropriately modified flags.
+1. an environment variable on the outer container (the `environment:` block, or `-e KEY=VALUE`),
+2. the value already stored in `data/config.env`,
+3. the default in `dojo-init`.
 
-In order to specify that the dojo should be running in a production environment, you can modify `DOJO_ENV`; for example: `-e DOJO_ENV=production`.
-This will switch from the default development settings to production settings, which will, for example, disable the `flask` debugger.
+The result is written back to `data/config.env`, so it persists. Generated secrets (`SECRET_KEY`, `WORKSPACE_SECRET`, `DOJO_SSH_SERVICE_KEY`) are created on first start and kept there. Back up that file along with the rest of `data/`.
+To change a setting, edit `compose.yaml` (or `data/config.env`) and recreate the container with `docker compose up -d --force-recreate`.
 
-In order to change where the host is serving from, you can modify `DOJO_HOST`; for example: `-e DOJO_HOST=example.com`.
-In order for this to work correctly, you must correctly point the domain at the server's IP via DNS.
+The settings that matter for a course:
 
-By default, the `WORKSPACE_HOST` where all workspace content is served from is set to `workspace.$DOJO_HOST`.
-If you would like to change where workspaces are served from you can modify `WORKSPACE_HOST`; for example: `-e WORSKPACE_HOST=helloworskpace.example.com`.
+| Setting | Default | Notes |
+|---|---|---|
+| `DOJO_ENV` | `development` | Set to `production` for anything reachable by others. This switches the web app from the Flask debug server to gunicorn and turns on HTTPS. |
+| `DOJO_HOST` | `localhost.pwn.college` | The hostname students browse to and SSH to. |
+| `WORKSPACE_HOST` | `workspace.$DOJO_HOST` | Serves workspaces (terminal, VS Code, desktop). It **must** be a different hostname from `DOJO_HOST`, because nginx routes on the hostname. |
+| `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_ADDRESS` | unset | SMTP settings for password-reset email. |
+| `INTERNET_FOR_ALL` | `False` | Challenge containers can only reach the hosts in [`user_firewall.allowed`](../user_firewall.allowed), unless this is enabled. |
+| `DB_PASS` | `ctfd` | The database is not reachable from outside the outer container, but you can still change it **before the first start**. Changing it afterwards does not change the existing PostgreSQL user's password. |
+| `S3_BACKUP_BUCKET`, `BACKUP_AES_KEY_FILE`, `AWS_*` | unset | Encrypted off-site copies of the database backups. |
 
-More of these configuration options (and defaults) can be found in [./dojo/dojo-init](./dojo/dojo-init).
+The full list of settings, with their defaults, is in [`dojo/dojo-init`](../dojo/dojo-init).
+
+### DNS and HTTPS
+
+In production, the inner nginx gets and renews Let's Encrypt certificates on its own, using the ACME HTTP-01 challenge. You don't need certbot or certificates of your own. For it to work:
+
+- Create DNS records for `DOJO_HOST`, `WORKSPACE_HOST` and `future.$DOJO_HOST` (served by the newer frontend), all pointing at the server.
+- Port 80 must be reachable from the internet. A server that is only reachable on a campus network or VPN will not get certificates.
+- Certificate state is kept in `data/acme`.
+
+There is no setting for supplying your own certificates. If you need to put the dojo behind an existing TLS-terminating proxy, the nginx configuration in [`nginx/`](../nginx) is where to start.
+
+## Operating the Dojo
+
+Everything is managed through the `dojo` command inside the outer container:
+
+```sh
+docker exec dojo dojo logs                  # startup logs of the inner compose project
+docker exec dojo dojo compose ps            # status of the inner services
+docker exec dojo dojo compose logs -f site  # logs of the web app
+docker exec dojo dojo compose restart site  # restart one inner service
+docker exec -it dojo dojo db                # psql shell
+docker exec -it dojo dojo flask             # Python shell in the web app's context
+docker exec -it dojo dojo enter USERNAME    # shell in a student's running challenge container
+docker exec dojo dojo backup                # database dump into data/backups/
+docker exec dojo dojo help                  # everything else
+```
+
+The database is also dumped to `data/backups/` every hour by a timer inside the container.
+
+## Hosting Your Course's Challenges
+
+Once logged in, add a dojo by visiting `/dojos/create`.
+A dojo is a git repository on GitHub with a `dojo.yml` that lists modules and challenges. Start from [the example dojo](https://github.com/pwncollege/example-dojo).
+For a private repository, the create page gives you a public key. Add it to the repository as a read-only deploy key.
+
+Things to know when writing a dojo for homework:
+
+- **Set `image:` explicitly** in `dojo.yml` (for the whole dojo, a module, or a challenge), for example `image: pwncollege/challenge-simple`, or your own image on a public registry.
+  Images named in `dojo.yml` are pulled automatically. If no image is set, the challenge uses `pwncollege/challenge-legacy`, which is *not* pulled for you, and challenges fail to start unless you provide that image yourself:
+  ```sh
+  docker exec dojo docker pull pwncollege/challenge-simple
+  docker exec dojo docker tag pwncollege/challenge-simple pwncollege/challenge-legacy
+  ```
+- `visibility: {start: ..., stop: ...}` on a dojo, module or challenge controls when it appears, which is useful for releasing assignments.
+- `access_code` gates starting a challenge (see [Challenge](./challenge.md#access-codes)).
+- A `course.yml` next to `dojo.yml` (plus optional `students.yml`, `SYLLABUS.md` and `grade.py`) turns the dojo into a course with a student roster and a grades page under `/dojo/<id>/admin/grades`.
+- After you push changes to the repository, update the dojo from its admin page. You can also add the update URL shown there to the repository as a GitHub webhook, so that every push updates the dojo.
+
+What a challenge is, and how flags work, is described in [Challenge](./challenge.md).
 
 ## Updating
 
-When updating your dojo deployment, there is only one supported method in the `dojo` directory:
+Pull the new code and recreate the outer container. This causes downtime while the inner images are rebuilt:
 
 ```sh
-docker rm -f dojo
-git -C "$DOJO_PATH" pull
-docker build -t pwncollege/dojo "$DOJO_PATH"
-docker run ... # (see Setup)
+cd /srv/dojo
+git -C dojo pull
+docker compose pull        # or `docker compose build` if you build the outer image yourself
+docker compose up -d --force-recreate
+docker exec dojo dojo wait
 ```
 
-This will cause downtime when the dojo is rebuilding.
+Everything in `data/` (users, solves, dojos, home directories) is preserved.
+Keep the outer image and the checkout at about the same version, because the image runs scripts from the mounted checkout.
 
 Some changes _can_ be applied without a complete restart, however _this is not guaranteed_.
-
 If you really know what you're doing (the changes that you're pulling in are just to `site/`), inside the `dojo` container you can do the following:
 
 ```sh
@@ -88,16 +251,6 @@ dojo update
 ```
 
 Note that `dojo update` is not guaranteed to be successful and should only be used if you fully understand each commit/change that you are updating.
-
-## Customization
-
-_All_ dojo data will be stored in the `./data` directory.
-
-Once logged in, you can add a dojo by visiting `/dojos/create`.
-Dojos are contained within git repositories.
-Refer to [the example dojo](https://github.com/pwncollege/example-dojo) for more information.
-
-If configured properly, the dojo will store the hourly database backups into an S3 bucket of your choosing.
 
 ## Multi-node Deployment
 
@@ -243,3 +396,30 @@ Error response from daemon: path /run/homefs is mounted on /run/homefs but it is
   `-v /host/path:/data:shared`
 
 - If the problem persists: rebuild the outer docker container
+
+### Unreachable from some networks (10.0.0.0/8 overlap)
+
+The dojo uses `10.0.0.0/8` for the network of student containers (`workspace_net`) inside the outer container.
+If clients, your gateway, or your DNS server have addresses in `10.0.0.0/8` (common on campus networks), traffic to them from the outer container is routed into `workspace_net` instead of back out.
+The symptoms are that the site times out from some networks only, or that the dojo cannot resolve names or reach the internet.
+
+Add more specific routes for those addresses through the outer container's gateway (these do not survive a container restart):
+
+```sh
+GATEWAY=$(docker exec dojo ip route show default | awk '{print $3}')
+docker exec dojo ip route add 10.1.0.0/16 via "$GATEWAY"   # replace with your campus or DNS subnet
+```
+
+### No HTTPS certificate
+
+In production, nginx requests certificates from Let's Encrypt for `DOJO_HOST`, `WORKSPACE_HOST` and `future.$DOJO_HOST` on first use.
+If browsers get TLS errors, check that each name resolves to the server and that port 80 is reachable from the internet, then look at the nginx logs:
+
+```sh
+docker exec dojo dojo compose logs nginx
+```
+
+### `bind: address already in use` on port 22
+
+The host's own sshd is already listening on port 22.
+Publish the dojo's SSH on a different port (`"2222:22"`), or move the host's sshd.
