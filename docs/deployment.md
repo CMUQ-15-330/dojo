@@ -217,7 +217,10 @@ It holds the output, every input message with its timing, window resizes, and a 
 The ttyd auth token is not recorded.
 The files are readable only by root: on the host they are under `data/termlogs/`.
 
-A per-user summary (session count, active time, input volume, the largest single inputs such as pastes, and user agents):
+A per-user summary (session count, active time, input volume, the largest input bursts such as pastes, and user agents).
+Pasted or injected text often arrives one character per input message, so input messages less than `--burst-gap` seconds apart (default 0.01, faster than anyone types) are joined into one burst, and bursts of at least `--big-input` characters (default 200) are counted as pastes.
+The `fast%` column (`fast_input_share` in `--json`) is the share of input characters that arrived less than `--burst-gap` after the previous input message.
+A person typing, even with ordinary one-message pastes, stays near 0%; a value near 100% means nearly all input, including short commands, was sent by a program typing into the terminal:
 
 ```sh
 docker exec dojo docker exec termlog python3 /opt/termlog/summarize.py

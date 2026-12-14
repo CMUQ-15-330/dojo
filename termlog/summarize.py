@@ -21,7 +21,7 @@ def load_cast(path):
     return header, events
 
 
-def summarize_user(user_dir, big_input):
+def summarize_user(user_dir, big_input, burst_gap):
     sessions = sorted([*user_dir.glob("*.cast"), *user_dir.glob("*.cast.gz")])
     stats = collections.Counter()
     user_agents = collections.Counter()
@@ -41,11 +41,23 @@ def summarize_user(user_dir, big_input):
         stats["sessions"] += 1
         stats["seconds"] += duration
 
+        # Pastes and injected text can arrive one character per frame, faster than any human types
+        bursts = []
+        last_input = None
         for timestamp, kind, data in events:
             if kind != "i":
                 continue
             stats["input_events"] += 1
             stats["input_chars"] += len(data)
+            if bursts and timestamp - last_input < burst_gap:
+                stats["fast_input_chars"] += len(data)
+                bursts[-1][1].append(data)
+            else:
+                bursts.append((timestamp, [data]))
+            last_input = timestamp
+
+        for timestamp, parts in bursts:
+            data = "".join(parts)
             if len(data) >= big_input:
                 stats["big_inputs"] += 1
                 largest_inputs.append((len(data), path.name, timestamp, data))
@@ -59,6 +71,7 @@ def summarize_user(user_dir, big_input):
         "input_chars": stats["input_chars"],
         "input_events": stats["input_events"],
         "chars_per_input_event": round(stats["input_chars"] / stats["input_events"], 2) if stats["input_events"] else 0,
+        "fast_input_share": round(stats["fast_input_chars"] / stats["input_chars"], 3) if stats["input_chars"] else 0,
         "big_inputs": stats["big_inputs"],
         "largest_inputs": [
             {"chars": n, "session": name, "t": t, "preview": data[:120]}
@@ -74,23 +87,25 @@ def main():
     parser.add_argument("log_dir", nargs="?", default="/data/termlogs")
     parser.add_argument("--user", help="Only summarize this user id")
     parser.add_argument("--big-input", type=int, default=200,
-                        help="Single input frames at least this long count as pastes/injected text")
+                        help="Input bursts at least this long count as pastes/injected text")
+    parser.add_argument("--burst-gap", type=float, default=0.01,
+                        help="Input frames less than this many seconds apart are joined into one burst")
     parser.add_argument("--json", action="store_true", help="Print JSON instead of a table")
     args = parser.parse_args()
 
     log_dir = pathlib.Path(args.log_dir)
     user_dirs = [log_dir / f"user_{args.user}"] if args.user else sorted(log_dir.glob("user_*"))
-    report = {d.name: summarize_user(d, args.big_input) for d in user_dirs if d.is_dir()}
+    report = {d.name: summarize_user(d, args.big_input, args.burst_gap) for d in user_dirs if d.is_dir()}
 
     if args.json:
         print(json.dumps(report, indent=2))
         return
 
-    print(f"{'user':<12}{'sessions':>9}{'minutes':>9}{'chars':>9}{'chars/ev':>10}{'pastes':>8}  user agents")
+    print(f"{'user':<12}{'sessions':>9}{'minutes':>9}{'chars':>9}{'chars/ev':>10}{'fast%':>7}{'pastes':>8}  user agents")
     for user, s in report.items():
         agents = "; ".join(ua[:60] for ua in s["user_agents"])
         print(f"{user:<12}{s['sessions']:>9}{s['active_minutes']:>9}{s['input_chars']:>9}"
-              f"{s['chars_per_input_event']:>10}{s['big_inputs']:>8}  {agents}")
+              f"{s['chars_per_input_event']:>10}{s['fast_input_share']:>7.0%}{s['big_inputs']:>8}  {agents}")
         for big in s["largest_inputs"]:
             preview = big["preview"].replace("\n", "\\n").replace("\r", "\\r")
             print(f"    {big['chars']:>6} chars @ {big['t']:.1f}s in {big['session']}: {preview}")
