@@ -3,24 +3,26 @@
 import argparse
 import collections
 import datetime
+import gzip
 import json
 import pathlib
 
 
 def load_cast(path):
-    with open(path, encoding="utf-8") as f:
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", encoding="utf-8") as f:
         header = json.loads(f.readline())
         events = []
-        for line in f:
-            try:
+        try:
+            for line in f:
                 events.append(json.loads(line))
-            except json.JSONDecodeError:
-                break
+        except (json.JSONDecodeError, EOFError):
+            pass
     return header, events
 
 
 def summarize_user(user_dir, big_input):
-    sessions = sorted(user_dir.glob("*.cast"))
+    sessions = sorted([*user_dir.glob("*.cast"), *user_dir.glob("*.cast.gz")])
     stats = collections.Counter()
     user_agents = collections.Counter()
     client_ips = collections.Counter()

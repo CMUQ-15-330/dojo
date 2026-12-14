@@ -12,12 +12,14 @@ ttyd protocol (first byte of each websocket message):
 import asyncio
 import codecs
 import datetime
+import gzip
 import ipaddress
 import json
 import logging
 import os
 import pathlib
 import re
+import shutil
 import socket
 import time
 
@@ -30,6 +32,45 @@ LISTEN_PORT = int(os.environ.get("TERMLOG_PORT", "8080"))
 CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 logger = logging.getLogger("termlog")
+
+
+def compress_cast(path):
+    compressed = path.with_name(path.name + ".gz")
+    partial = path.with_name(path.name + ".gz.partial")
+    with open(path, "rb") as source, gzip.open(partial, "wb", compresslevel=9) as target:
+        shutil.copyfileobj(source, target)
+    os.replace(partial, compressed)
+    path.unlink()
+
+
+background_tasks = set()
+
+
+async def compress_safely(path):
+    try:
+        await asyncio.to_thread(compress_cast, path)
+    except Exception:
+        logger.exception("failed to compress %s", path)
+
+
+def compress_in_background(path):
+    task = asyncio.create_task(compress_safely(path))
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+
+
+async def compress_leftover_casts():
+    # At startup no session is open, so any uncompressed cast or partial archive was cut short by a crash or restart.
+    for partial in LOG_DIR.glob("*/*.cast.gz.partial"):
+        partial.unlink()
+    for path in sorted(LOG_DIR.glob("*/*.cast")):
+        await compress_safely(path)
+
+
+async def start_leftover_compression(app):
+    task = asyncio.create_task(compress_leftover_casts())
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
 
 
 def user_id_from_ip(ip):
@@ -174,6 +215,7 @@ async def handle_ws(request):
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             cast.close()
+            compress_in_background(cast_path)
             await upstream.close()
             await client.close()
             logger.info("session end user=%s container=%s", user_id, container_id)
@@ -191,6 +233,7 @@ def main():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
     app = web.Application()
+    app.on_startup.append(start_leftover_compression)
     app.router.add_get("/healthz", handle_health)
     app.router.add_get("/{container_id}/{port:\\d+}/ws", handle_ws)
     web.run_app(app, port=LISTEN_PORT, access_log=None)

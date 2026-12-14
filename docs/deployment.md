@@ -211,6 +211,8 @@ The database is also dumped to `data/backups/` every hour by a timer inside the 
 
 Every Terminal session is recorded by the termlog service, outside the student's container (see [architecture](architecture.md#http)).
 Each session is an [asciinema v2](https://docs.asciinema.org/manual/asciicast/v2/) file at `/data/termlogs/user_<id>/<start time>_<container>_<port>.cast`.
+While a session is open its file is plain `.cast`; when it ends, termlog gzips it to `.cast.gz`.
+Any `.cast` left behind by a crash or restart is compressed when termlog next starts.
 It holds the output, every input message with its timing, window resizes, and a header with the user ID, client IP and browser user agent.
 The ttyd auth token is not recorded.
 The files are readable only by root: on the host they are under `data/termlogs/`.
@@ -227,11 +229,13 @@ To replay a session, list a user's recordings, copy one out and play it with [as
 
 ```sh
 docker exec dojo docker exec termlog ls /data/termlogs/user_42
-docker exec dojo docker exec termlog cat /data/termlogs/user_42/SESSION.cast > session.cast
+docker exec dojo docker exec termlog cat /data/termlogs/user_42/SESSION.cast.gz | gunzip > session.cast
 asciinema play session.cast
 ```
 
-Each `.cast` file is JSON lines, so `grep '"i"'` on one shows exactly what was typed or pasted.
+asciinema cannot read `.cast.gz` directly; on the host (as root) pipe it in instead, e.g. `zcat data/termlogs/user_42/SESSION.cast.gz | asciinema play -i 1 -s 4 -` to cap idle time at one second and play at 4× speed.
+
+Each session is JSON lines once decompressed, so `zgrep '"i"'` on a `.cast.gz` shows exactly what was typed or pasted.
 If the terminal stops connecting for everyone, check `docker exec dojo dojo compose ps termlog`: termlog being down blocks the terminal on purpose.
 
 ## Hosting Your Course's Challenges
