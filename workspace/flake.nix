@@ -134,6 +134,9 @@
               radare2
               file
               vim
+              nano
+              emacs-nox
+              micro
               tmux
               ripgrep
               fd
