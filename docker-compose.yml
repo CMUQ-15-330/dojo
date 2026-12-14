@@ -313,6 +313,7 @@ services:
       - WORKSPACE_SECRET=${WORKSPACE_SECRET}
     volumes:
       - /data/acme:/var/cache/nginx/acme-letsencrypt
+      - /data/tls:/etc/nginx/tls:ro
     networks:
       default:
       workspace_net:
@@ -352,6 +353,7 @@ services:
       - WORKSPACE_SECRET=${WORKSPACE_SECRET}
     volumes:
       - /data/acme:/var/cache/nginx/acme-letsencrypt
+      - /data/tls:/etc/nginx/tls:ro
     networks:
       default:
         aliases:

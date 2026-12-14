@@ -39,7 +39,7 @@ The outer container needs two bind mounts:
   ```
 - Plenty of disk under the data directory. The inner Docker images, the Nix workspace (`/data/workspace`) and student home directories all live there. Home directories go in a sparse 256 GB btrfs image file (`/data/homes/btrfs.img`) unless `/data/homes` is already btrfs.
 - Optional: `/dev/kvm`. You only need it for challenges marked `privileged: true`, which run in Kata VMs.
-- For a public deployment: a DNS name for the dojo and a second one for workspaces, both pointing at the server, with ports 80 and 443 reachable from the internet so that Let's Encrypt certificates can be issued (see [Production Settings](#production-settings)).
+- For a public deployment: a DNS name for the dojo and a second one for workspaces, both pointing at the server, with ports 80 and 443 reachable from the internet so that Let's Encrypt certificates can be issued. If that is not possible, provide certificates of your own (see [DNS and HTTPS](#dns-and-https)).
 
 ## Setup with Docker Compose
 
@@ -187,7 +187,34 @@ In production, the inner nginx gets and renews Let's Encrypt certificates on its
 - Port 80 must be reachable from the internet. A server that is only reachable on a campus network or VPN will not get certificates.
 - Certificate state is kept in `data/acme`.
 
-There is no setting for supplying your own certificates. If you need to put the dojo behind an existing TLS-terminating proxy, the nginx configuration in [`nginx/`](../nginx) is where to start.
+#### Providing your own certificates
+
+If the server can't use Let's Encrypt (for example, it is only reachable on a campus network), or you already have certificates from your institution, put them in `data/tls`.
+nginx looks there each time it starts, separately for each of the three hostnames:
+
+1. `data/tls/<hostname>/fullchain.pem` and `data/tls/<hostname>/privkey.pem`, a certificate for that hostname only;
+2. otherwise `data/tls/fullchain.pem` and `data/tls/privkey.pem`, one certificate shared by every hostname (a wildcard, or one that lists all three names);
+3. otherwise Let's Encrypt, as above.
+
+For example, with one wildcard certificate for `*.dojo.example.edu` plus a separate one for the bare `dojo.example.edu`:
+
+```
+data/tls/fullchain.pem                    # *.dojo.example.edu (workspace and future)
+data/tls/privkey.pem
+data/tls/dojo.example.edu/fullchain.pem   # dojo.example.edu
+data/tls/dojo.example.edu/privkey.pem
+```
+
+`fullchain.pem` is the server certificate followed by any intermediate certificates, in PEM format. `privkey.pem` is the unencrypted private key. Use regular files, not symlinks: certbot's `live/` directory holds symlinks into `archive/`, which do not resolve inside the container, so copy them with `cp -L`.
+The nginx logs say which certificate each hostname got (`docker exec dojo dojo compose logs nginx | grep 'dojo:'`).
+
+nginx reads the files only at startup. After you add, remove or renew a certificate, restart nginx:
+
+```sh
+docker exec dojo dojo compose restart nginx
+```
+
+On a workspace node, restart `nginx-workspace` instead.
 
 ## Operating the Dojo
 
@@ -446,8 +473,8 @@ docker exec dojo ip route add 10.1.0.0/16 via "$GATEWAY"   # replace with your c
 
 ### No HTTPS certificate
 
-In production, nginx requests certificates from Let's Encrypt for `DOJO_HOST`, `WORKSPACE_HOST` and `future.$DOJO_HOST` on first use.
-If browsers get TLS errors, check that each name resolves to the server and that port 80 is reachable from the internet, then look at the nginx logs:
+In production, nginx requests certificates from Let's Encrypt for `DOJO_HOST`, `WORKSPACE_HOST` and `future.$DOJO_HOST` on first use, unless you [provide your own](#providing-your-own-certificates).
+If browsers get TLS errors, check that each name resolves to the server and that port 80 is reachable from the internet. If you provided certificates, check that each one covers its hostname, has not expired, and that nginx was restarted after you changed it. Then look at the nginx logs:
 
 ```sh
 docker exec dojo dojo compose logs nginx
